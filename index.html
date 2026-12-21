@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>ช่อทิวลิป ASCII</title>
+<meta name="claude:search" content="A bouquet of white, lilac and purple tulips with baby's breath and a satin bow, drawn entirely in ASCII characters on a black screen. It grows from its stems, the cups open, then it turns slowly in 3D. Drag to rotate it, tap to scatter petals, or press the button to grow it again. ASCII art flowers, code flowers, digital bouquet.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#070609;--ink:#ece4f6;--dim:#9b92aa}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans Thai",system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+footer{position:fixed;inset:auto 0 0;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 18px;pointer-events:none}
+footer p{margin:0;color:var(--dim);font-size:14px}
+button{pointer-events:auto;min-height:44px;padding:0 16px;border:1px solid #4c3f63;border-radius:4px;background:var(--bg);color:var(--ink);font:500 16px/1 inherit;font-family:inherit;cursor:pointer;white-space:nowrap}
+button:hover{border-color:#b18aec}
+button:focus-visible{outline:2px solid #b18aec;outline-offset:3px}
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="ช่อดอกทิวลิปสีขาวและม่วงผูกโบว์ที่วาดด้วยตัวอักษร กำลังเติบโต บาน และหมุนช้าๆ"></canvas>
+<footer>
+  <p>ลากเพื่อหมุน แตะให้กลีบปลิว</p>
+  <button id="again" type="button">ปลูกใหม่</button>
+</footer>
+<script>
+{
+// ---------- ปรับแต่งได้ตรงนี้ ----------
+// สีของกลีบไล่จาก โคน -> กลาง -> ปลาย  แต่ละช่วงคือ [เงา, สีหลัก, ไฮไลต์]
+const PETALS = {
+  purple: [['#160b45','#43249a','#7350d8'], ['#2f1068','#7a3ac8','#b584f4'], ['#4d2390','#ab69e6','#f0d2ff']],
+  lilac:  [['#3a4430','#a9b592','#dfe8c4'], ['#38296f','#a183e2','#dcc8ff'], ['#4d3c8c','#c7aef4','#fbf0ff']],
+  white:  [['#3f4d2c','#b9c98f','#eef4cd'], ['#40386c','#d3cbee','#fffdf9'], ['#544a82','#efe9fc','#ffffff']],
+  tipped: [['#40492f','#c5cda6','#f2f4d8'], ['#453c74','#ddd5f3','#ffffff'], ['#32126e','#8743d6','#d3a4ff']]
+};
+const PLAIN = {
+  stem:   ['#152c16', '#5f9747', '#bfe08e'],
+  leaf:   ['#0f2c22', '#4b8f63', '#b6e2ac'],
+  pollen: ['#4a3a10', '#d1ab3c', '#ffe88c'],
+  mist:   ['#5a5480', '#d9d3ee', '#ffffff'],
+  ribbon: ['#33206a', '#a486e8', '#fdf4ff']
+};
+const RAMP = '.,:;-=+*coxa%#&@';   // จาง -> ทึบ
+const SPIN = 0.3;                  // ความเร็วหมุน (เรเดียนต่อวินาที)
+// ----------------------------------------
+
+const PI = Math.PI, LV = 30, STEP = 9;
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const mix = (a, b, t) => a + (b - a) * t;
+const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
+const ease = t => t * t * (3 - 2 * t);
+const unit = v => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const frame = a => { const b = unit(cross(a, Math.abs(a[1]) > .9 ? [1,0,0] : [0,1,0])); return [b, cross(a, b)]; };
+const still = matchMedia('(prefers-reduced-motion:reduce)').matches;
+let seed = 29;
+const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+
+// ตารางสี: กลีบแต่ละพันธุ์มี STEP ขั้น ไล่ตามความยาวกลีบ
+const mats = [], MAT = {};
+for (const [n, c] of Object.entries(PLAIN)) { MAT[n] = mats.length; mats.push({ c: c.map(rgb), lo: n === 'stem' || n === 'leaf' ? 3 : 6 }); }
+for (const [n, c] of Object.entries(PETALS)) {
+  MAT[n] = mats.length;
+  for (let i = 0; i < STEP; i++) {
+    const t = i / (STEP - 1) * 2, k = Math.min(1, t | 0), f = t - k;
+    mats.push({ lo: 6, c: [0,1,2].map(q => { const a = rgb(c[k][q]), b = rgb(c[k+1][q]); return a.map((x, m) => mix(x, b[m], f)); }) });
+  }
+}
+
+// ---------- จุดทั้งหมดของช่อดอกไม้ ----------
+const MAX = 200000;
+const P = new Float32Array(MAX * 6), M = new Uint8Array(MAX), X = new Float32Array(MAX);
+const parts = [];
+let total = 0;
+const put = (i, x, y, z, a, b, c) => { i *= 6; P[i]=x; P[i+1]=y; P[i+2]=z; P[i+3]=a; P[i+4]=b; P[i+5]=c; };
+// part: ช่วงของจุดที่โตไปพร้อมกัน, write(k) คำนวณตำแหน่งเมื่อโตแล้ว k (0..1)
+function part(n, t0, dur, write, reveal) {
+  parts.push({ id: parts.length + 1, start: total, n, t0, dur, write, reveal, k: -1, shown: 0 });
+  total += n;
+}
+const at = (o, ...vs) => [0,1,2].map(m => vs.reduce((s, [v, k]) => s + v[m] * k, o[m]));
+
+function curve(a, b, c, d, u) {
+  const v = 1 - u, A = v*v*v, B = 3*v*v*u, C = 3*v*u*u, D = u*u*u;
+  return [0,1,2].map(i => A*a[i] + B*b[i] + C*c[i] + D*d[i]);
+}
+
+function stem(a, b, c, d, r, t0, dur, mat = 'stem', U = 120, V = 7) {
+  const s = total, tone = .85 + rnd() * .25;
+  part(U * V, t0, dur, null, true);
+  for (let i = 0; i < U; i++) {
+    const u = i / (U - 1), o = curve(a, b, c, d, u), q = curve(a, b, c, d, u + .01);
+    const [e, f] = frame(unit([q[0]-o[0], q[1]-o[1], q[2]-o[2]]));
+    // ก้านที่อยู่ลึกในช่อจะได้แสงน้อยกว่า
+    const deep = o[1] > KNOT ? .5 + .5 * clamp(Math.hypot(o[0], o[2]) / .34, 0, 1) : 1;
+    for (let j = 0; j < V; j++) {
+      const h = j / V * 2 * PI, C = Math.cos(h), S = Math.sin(h), k = s + i * V + j;
+      const n = [0,1,2].map(m => e[m]*C + f[m]*S);
+      put(k, o[0]+n[0]*r, o[1]+n[1]*r, o[2]+n[2]*r, n[0], n[1], n[2]);
+      M[k] = MAT[mat]; X[k] = tone * deep;
+    }
+  }
+}
+
+// ใบทิวลิป: แผ่นกว้าง พับกลางเล็กน้อย ปลายโค้งออก
+function leaf(o, dir, len, wid, droop, t0) {
+  const U = 64, V = 11, s = total, side = unit(cross(dir, [0,1,0])), tone = .8 + .35 * rnd(), tw = (rnd() - .5) * 1.1;
+  part(U * V, t0, 1.6, k => {
+    const g = ease(k);
+    for (let i = 0; i < U; i++) {
+      const u = i / (U - 1), L = len * g * u, w = wid * Math.pow(Math.sin(PI * mix(.12, 1, Math.pow(u, .85))), .8) * g;
+      const c = at(o, [dir, L]); c[1] -= droop * u*u*u * g;
+      const t = unit([dir[0], dir[1] - 3*droop*u*u/len, dir[2]]), n0 = cross(side, t);
+      const a = tw * u, C = Math.cos(a), S = Math.sin(a);
+      const sd = [0,1,2].map(m => side[m]*C + n0[m]*S), n = [0,1,2].map(m => n0[m]*C - side[m]*S);
+      for (let j = 0; j < V; j++) {
+        const v = j / (V - 1) * 2 - 1, q = -Math.abs(v) * w * .45;
+        put(s + i*V + j, ...at(c, [sd, v*w], [n, q]), ...at(n, [sd, Math.sign(v) * .42]));
+      }
+    }
+  });
+  for (let i = 0; i < U; i++) for (let j = 0; j < V; j++) {
+    const u = i / (U - 1), a = Math.abs(j / (V - 1) * 2 - 1);
+    M[s + i*V + j] = MAT.leaf;
+    X[s + i*V + j] = tone * mix(.42, 1.12, Math.pow(u, .8)) * (a < .1 ? .78 : a > .9 ? 1.16 : 1 - .06 * (j % 2));
+  }
+}
+
+// กลีบทิวลิป: โอบรอบแกนดอกเป็นรูปถ้วย โป่งช่วงล่าง สอบเข้าที่ปลาย
+function petal(o, axis, phi, len, outer, open, t0, dur, kind) {
+  const U = 54, V = 27, s = total, [b, c] = frame(axis), C = Math.cos(phi), S = Math.sin(phi), wob = rnd() * 6;
+  const e = [0,1,2].map(m => b[m]*C + c[m]*S), f = [0,1,2].map(m => c[m]*C - b[m]*S);
+  const wid = len * (outer ? .37 : .34);
+  part(U * V, t0, dur, k => {
+    const grow = ease(clamp(k / .6, 0, 1)), bl = ease(clamp((k - .3) / .7, 0, 1));
+    const L = len * mix(.1, 1, grow), W = wid * mix(.5, 1, bl) * grow;
+    let r = outer ? .014 : .004, z = 0;
+    for (let i = 0; i < U; i++) {
+      const u = i / (U - 1);
+      const th = mix(.7, 1.42, bl) * Math.pow(1 - u, 2.4) - mix(.26, .13, bl) + open * bl * u * u * (outer ? 1 + 1.6 * u*u*u : 1);
+      const ct = Math.cos(th), st = Math.sin(th);
+      r = Math.max(.004, r + st * L / U); z += ct * L / U;
+      const w = W * Math.pow(Math.sin(PI * Math.pow(mix(.07, .985, u), .86)), .56), R = Math.max(r * 1.1, .02);
+      for (let j = 0; j < V; j++) {
+        const v = j / (V - 1) * 2 - 1, h = clamp(v * w / R, -1.7, 1.7), ch = Math.cos(h), sh = Math.sin(h);
+        const x = r - R * (1 - ch) + Math.sin(u*8 + wob + v*2.4) * .007 * v*v * u + (1 - Math.abs(v)) * .006 * u, y = R * sh;
+        put(s + i*V + j, ...at(o, [axis, z], [e, x], [f, y]),
+          ct*(e[0]*ch + f[0]*sh) - axis[0]*st, ct*(e[1]*ch + f[1]*sh) - axis[1]*st, ct*(e[2]*ch + f[2]*sh) - axis[2]*st);
+      }
+    }
+  });
+  const tone = .94 + rnd() * .12;
+  for (let i = 0; i < U; i++) for (let j = 0; j < V; j++) {
+    const k = s + i*V + j, u = i / (U - 1), v = j / (V - 1) * 2 - 1, a = Math.abs(v);
+    const vein = Math.sin(v * 24 + wob) * .5 + Math.sin(v * 47) * .3;
+    let g = kind === 'tipped' ? (u < .2 ? u * 2.4 : .48 + clamp((u + a*.24 + vein*.09 - .56) * 1.7, 0, .52))
+      : kind === 'purple' ? Math.pow(u, .85) * .82 + (a > .8 ? (a - .8) * 1.1 : 0) + vein * .05
+      : (u < .24 ? u * 1.9 : .46 + (u - .24) * .7) + vein * .03;
+    M[k] = MAT[kind] + clamp(Math.round(g * (STEP - 1) + (rnd() - .5) * .8), 0, STEP - 1);
+    X[k] = tone * mix(.8, 1.06, u) * (1 + vein * .045) * (a < .06 && u < .9 ? .84 : 1) * (a > .9 ? 1.1 : 1);
+  }
+}
+
+function tulip(o, axis, size, t0, turn, kind) {
+  const open = .06 + rnd() * .2;
+  for (let i = 0; i < 6; i++) {
+    const outer = i % 2 === 0;
+    petal(o, axis, turn + i * PI/3 + (rnd() - .5) * .12, size * (outer ? 1 : .95), outer, outer ? open + .06 : open * .8, t0 + (outer ? 0 : .12), 3.2, kind);
+  }
+  // เกสรข้างใน เห็นตอนก้มดูจากด้านบน
+  const [b, c] = frame(axis), n = 24;
+  for (let i = 0; i < 7; i++) {
+    const s = total, h = turn + i * PI/3, d = i === 6 ? 0 : size * .1;
+    part(n, t0 + 1.4, 1.2, k => {
+      for (let q = 0; q < n; q++)
+        put(s + q, ...at(o, [axis, size * (.12 + .34 * q / n) * ease(k)], [b, Math.cos(h) * d], [c, Math.sin(h) * d]), axis[0], axis[1], axis[2]);
+    });
+    for (let q = 0; q < n; q++) { M[s+q] = MAT.pollen; X[s+q] = i === 6 ? .7 : 1.1; }
+  }
+}
+
+// ยิปโซ: จุดขาวเล็กๆ ลอยเป็นหมอก
+function mist(o, axis, t0) {
+  const D = 15, Q = 12, s = total, [b, c] = frame(axis);
+  const c0 = Array.from({ length: D }, () => {
+    const h = rnd() * 2 * PI, r = .1 * Math.sqrt(rnd());
+    return at(o, [axis, (rnd() - .3) * .13], [b, Math.cos(h) * r], [c, Math.sin(h) * r]);
+  });
+  part(D * Q, t0, 1.6, k => {
+    for (let i = 0; i < D; i++) for (let q = 0; q < Q; q++) {
+      const g = ease(clamp(k * 2 - i / D, 0, 1)), z = q / (Q - 1) * 2 - 1, h = q * 2.4, r = Math.sqrt(1 - z*z), n = [r*Math.cos(h), z, r*Math.sin(h)];
+      put(s + i*Q + q, ...(g ? at(c0[i], [n, .0095 * g]) : [0, -9, 0]), ...n);
+    }
+  });
+  for (let q = 0; q < D * Q; q++) { M[s+q] = MAT.mist; X[s+q] = .9 + rnd() * .2; }
+}
+
+// ผืนริบบิ้น: line(u) คืน [จุดกลาง, ทิศกว้าง, ครึ่งความกว้าง]
+function ribbon(line, U, V, t0) {
+  const s = total, C = [0, KNOT, .085];
+  part(U * V, t0, 1.1, k => {
+    const g = ease(k);
+    for (let i = 0; i < U; i++) {
+      const u = i / (U - 1), [p, w, h] = line(u), [p2] = line(u + .004), n = unit(cross(unit([p2[0]-p[0], p2[1]-p[1], p2[2]-p[2]]), w));
+      for (let j = 0; j < V; j++) {
+        const v = j / (V - 1) * 2 - 1, q = at(p, [w, v * h]);
+        put(s + i*V + j, ...[0,1,2].map(m => C[m] + (q[m] - C[m]) * g), ...at(n, [w, v * .5]));
+      }
+    }
+  });
+  for (let i = 0; i < U*V; i++) { const a = Math.abs((i % V) / (V - 1) * 2 - 1); M[s+i] = MAT.ribbon; X[s+i] = a > .85 ? 1.12 : .95; }
+}
+
+// ---------- จัดช่อ ----------
+const KNOT = -.56;
+const knot = i => { const h = i * 2.4, r = .012 + .034 * Math.sqrt(i / 15); return [Math.cos(h) * r, KNOT, Math.sin(h) * r]; };
+const foot = i => { const h = i * 2.4 + 1.5, r = .04 + .1 * Math.sqrt(i / 15); return [Math.cos(h) * r, -.93 - .045 * Math.sin(i * 7), Math.sin(h) * r]; };
+let nStem = 0;
+function place(az, rad, y, lean, kind, size, t) {
+  az += (rnd() - .5) * .16; y += (rnd() - .5) * .05; size *= .95 + rnd() * .12;
+  const o = [Math.sin(az) * rad, y, Math.cos(az) * rad], axis = unit([Math.sin(az) * lean, 1, Math.cos(az) * lean]);
+  const i = nStem++, a = foot(i), k = knot(i), t0 = .1 + i * .045;
+  stem(a, [mix(a[0], k[0], .4), -.8, mix(a[2], k[2], .4)], [k[0], -.68, k[2]], k, .0165, t0, .8, 'stem', 70);
+  stem(k, [k[0]*2, -.28, k[2]*2], at(o, [axis, -.3]), o, .0165, t0 + .7, 1.3);
+  tulip(o, axis, size, t, az + i, kind);
+}
+place(.4, .04, .52, .12, 'white', .35, 2.3);
+['purple', 'lilac', 'purple', 'white', 'tipped'].forEach((kind, i) =>
+  place(i * 2*PI/5 + .3, .27, .35 + .05 * (i % 2), .3, kind, .345, 2.4 + i * .16));
+['white', 'purple', 'tipped', 'purple', 'lilac', 'white', 'purple', 'lilac', 'purple'].forEach((kind, i) =>
+  place(i * 2*PI/9 + .1, .5, .06 + .11 * (i % 2), .6, kind, .33, 2.6 + (i * 4 % 9) * .13));
+
+for (let i = 0; i < 15; i++) {
+  const az = i * 2.39996 + .5, q = i / 14;
+  leaf([Math.sin(az) * .045, KNOT + .02 + q * .1, Math.cos(az) * .045], unit([Math.sin(az), mix(1.15, 2.1, q) + rnd() * .5, Math.cos(az)]),
+    mix(.52, .74, rnd()), .05 + rnd() * .02, .03 + rnd() * .16, 1 + q);
+}
+for (let i = 0; i < 15; i++) {
+  const az = i * 2.39996, q = (i + .5) / 15, r = mix(.24, .6, Math.sqrt(q)), y = mix(.68, .06, q*q) + (rnd() - .5) * .1;
+  const o = [Math.sin(az) * r, y, Math.cos(az) * r], axis = unit([Math.sin(az) * .6, 1, Math.cos(az) * .6]);
+  stem([0, KNOT, 0], [0, -.3, 0], at(o, [axis, -.22]), o, .003, 1.2 + q * .5, 1.6, 'stem', 90, 2);
+  mist(o, axis, 3 + rnd() * 1.4);
+}
+
+// โบว์ผ้าซาติน
+ribbon(u => { const h = u * 2 * PI; return [[Math.sin(h) * .078, KNOT, Math.cos(h) * .078], [0, 1, 0], .036]; }, 90, 13, 1.3);
+for (const d of [-1, 1]) {
+  ribbon(u => { const h = u * 2 * PI, q = 1 - Math.cos(h);
+    return [[d * (.012 + .118 * q), KNOT + .034 * q, .1 + .05 * Math.sin(h) - .012 * q], unit([-.25 * d, 1, 0]), .016 + .042 * Math.sin(h / 2)]; }, 110, 15, 1.7);
+  ribbon(u => [[d * (.012 + .11 * u + .022 * Math.sin(u * 5)), KNOT - .29 * u, .1 + .028 * Math.sin(u * 6 + d)], unit([1, .35 * d, -.25]), .014 + .016 * u], 80, 11, 1.9);
+}
+ribbon(u => [[0, KNOT + .034 * Math.cos(u * PI), .098 + .022 * Math.sin(u * PI)], [1, 0, 0], .026], 26, 13, 1.5);
+
+const END = Math.max(...parts.map(p => p.t0 + p.dur));
+
+// ---------- จอตัวอักษร ----------
+const cv = document.getElementById('c'), g = cv.getContext('2d', { alpha: false });
+const g1 = document.createElement('canvas'), g2 = document.createElement('canvas');
+let quality = 3;   // ลดลงเองเมื่อเครื่องวาดไม่ทัน
+let W, H, cw, ch, cols, rows, sc, cx, cy, zb, mb, sb, ib, atlas, back, stars;
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, quality), w = innerWidth, h = innerHeight;
+  if (!w || !h) return;
+  W = cv.width = Math.round(w * dpr); H = cv.height = Math.round(h * dpr);
+  sc = Math.min(w / 1.7, (h - 76) / 1.98) * dpr;
+  const fs = clamp(sc / 62, Math.max(7, 3.7 * dpr), 9 * dpr);
+  cw = Math.max(4, Math.round(fs * .6)); ch = Math.round(fs);
+  cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
+  cx = W / 2; cy = (H - 62 * dpr) / 2 - sc * .02;
+  const n = cols * rows;
+  zb = new Float32Array(n); mb = new Uint8Array(n); sb = new Float32Array(n); ib = new Uint16Array(n);
+  g1.width = Math.ceil(W / 6); g1.height = Math.ceil(H / 6); g2.width = Math.ceil(W / 24); g2.height = Math.ceil(H / 24);
+  // แผ่นตัวอักษรที่ย้อมสีไว้แล้ว: แถว = สี, คอลัมน์ = ความสว่าง
+  atlas = document.createElement('canvas');
+  atlas.width = cw * LV; atlas.height = ch * mats.length;
+  const a = atlas.getContext('2d');
+  a.font = `bold ${Math.round(fs * 1.14)}px Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+  a.textAlign = 'center'; a.textBaseline = 'middle';
+  mats.forEach(({ c: [d, b, l], lo }, m) => {
+    for (let i = 0; i < LV; i++) {
+      const t = i / (LV - 1), c = t < .6 ? d.map((x, q) => mix(x, b[q], t / .6)) : b.map((x, q) => mix(x, l[q], (t - .6) / .4));
+      a.save(); a.beginPath(); a.rect(i * cw, m * ch, cw, ch); a.clip();
+      a.fillStyle = `rgb(${c.map(x => Math.round(x * .46))})`; a.fillRect(i * cw, m * ch, cw, ch);
+      a.fillStyle = `rgb(${c.map(x => Math.round(Math.min(255, x * 1.06)))})`;
+      a.fillText(RAMP[Math.round(mix(lo, RAMP.length - 1, t))], (i + .5) * cw, (m + .54) * ch);
+      a.restore();
+    }
+  });
+  // ฉากหลัง: แสงม่วงจางๆ หลังช่อ
+  back = document.createElement('canvas'); back.width = W; back.height = H;
+  const q = back.getContext('2d'), gr = q.createRadialGradient(cx, cy - sc * .25, 0, cx, cy - sc * .25, sc * 1.35);
+  gr.addColorStop(0, '#1d1338'); gr.addColorStop(.45, '#100b20'); gr.addColorStop(1, '#070609');
+  q.fillStyle = gr; q.fillRect(0, 0, W, H);
+  stars = Array.from({ length: 80 }, () => [rnd() * cols | 0, rnd() * rows * .92 | 0, rnd() * 7, .4 + rnd() * 1.3]);
+}
+
+// ---------- กลีบปลิว ----------
+const bits = [], SHAPE = [[1,0],[2,0],[0,1],[1,1],[2,1],[3,1],[0,2],[1,2],[2,2]];
+const drop = (x, y, vx, vy) => bits.length < 90 && bits.push({ x, y, vx, vy, a: rnd() * 6, life: 0, m: [MAT.purple + 6, MAT.lilac + 6, MAT.white + 6][rnd() * 3 | 0] });
+
+let T = still ? END + 1 : 0, yaw = -.35, pitch = .1, spin = 0, held = false, clock = 0, nextDrop = 0;
+
+function draw(dt) {
+  T += dt; clock += dt;
+  if (!held) { yaw += ((still ? 0 : SPIN) + spin) * dt; spin *= Math.exp(-2.2 * dt); }
+  zb.fill(-9); ib.fill(0);
+  const Cy = Math.cos(yaw), Sy = Math.sin(yaw), Cp = Math.cos(pitch), Sp = Math.sin(pitch);
+  const wind = still ? 0 : .02 * Math.sin(clock * .9) + .009 * Math.sin(clock * 2.1 + 1);
+  for (const p of parts) {
+    const k = clamp((T - p.t0) / p.dur, 0, 1), id = p.id;
+    if (k <= 0) { p.k = 0; continue; }
+    if (k !== p.k) { p.k = k; if (p.write) p.write(k); p.shown = p.reveal ? Math.floor(p.n * k) : p.n; }
+    for (let i = p.start, e = p.start + p.shown; i < e; i++) {
+      const q = i * 6, y0 = P[q+1], b = y0 > KNOT ? (y0 - KNOT) * (y0 - KNOT) * wind : 0;
+      const x0 = P[q] + b, z0 = P[q+2];
+      const x = x0*Cy + z0*Sy, zz = z0*Cy - x0*Sy, y = y0*Cp - zz*Sp, z = zz*Cp + y0*Sp;
+      const f = 4.6 / (4.6 - z);
+      const c = (cx + x * f * sc) / cw | 0, r = (cy - y * f * sc) / ch | 0;
+      if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
+      const o = r * cols + c, same = ib[o] === id;
+      if (z <= zb[o] - (same ? .012 : 0)) continue;
+      const a = P[q+3], n1 = P[q+4], d = P[q+5], len = 1 / (Math.sqrt(a*a + n1*n1 + d*d) || 1);
+      let nx = (a*Cy + d*Sy) * len, nzz = (d*Cy - a*Sy) * len, ny = (n1*Cp*len - nzz*Sp), nz = nzz*Cp + n1*Sp*len, back = 1;
+      if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; back = .74; }   // ด้านในกลีบ
+      const l = Math.max(0, nx * -.52 + ny * .44 + nz * .73);
+      const hot = Math.max(0, nx * -.29 + ny * .25 + nz * .93), h4 = hot*hot*hot*hot, h16 = h4*h4*h4*h4;
+      const edge = 1 - nz, rim = edge * edge * (ny > -.2 ? .3 : .1);
+      const s = (.17 + .62 * l + .17 * h16 + rim) * back * X[i] * (.84 + .3 * z);
+      if (same && z < zb[o] + .012) { sb[o] = (sb[o] + s) * .5; if (z > zb[o]) zb[o] = z; }   // เฉลี่ยให้เงานุ่ม
+      else { zb[o] = z; mb[o] = M[i]; sb[o] = s; ib[o] = id; }
+    }
+  }
+
+  g.globalAlpha = 1; g.drawImage(back, 0, 0);
+  for (const [c, r, a, v] of stars) {
+    if (ib[r * cols + c]) continue;
+    g.globalAlpha = still ? .3 : .16 + .3 * (.5 + .5 * Math.sin(clock * v + a));
+    g.drawImage(atlas, 9 * cw, MAT.ribbon * ch, cw, ch, c * cw, r * ch, cw, ch);
+  }
+  g.globalAlpha = 1;
+  // วาดลงจอ: เซลล์ที่ติดกับกลีบอื่นซึ่งอยู่ข้างหน้าจะมืดลง ทำให้เห็นขอบกลีบ
+  for (let r = 2; r < rows - 2; r++) for (let c = 2; c < cols - 2; c++) {
+    const o = r * cols + c, z = zb[o];
+    if (z < -8) continue;
+    let near = 0, line = 0, far = 0;
+    for (const n of [o-1, o+1, o-cols, o+cols]) {
+      const d = zb[n] - z;
+      if (d > near) near = d;
+      if (ib[n] !== ib[o] && d > .003) line = 1;
+    }
+    for (const n of [o-2, o+2, o-cols-cols, o+cols-1, o-cols+1, o-cols-1]) if (zb[n] - z > .02 && ib[n] !== ib[o]) far++;
+    const s = sb[o] * Math.max(.34, 1 - line * .4 - far * .045 - (near > .05 ? near * 1.4 : 0)) * 1.12;
+    g.drawImage(atlas, clamp(s * LV | 0, 0, LV - 1) * cw, mb[o] * ch, cw, ch, c * cw, r * ch, cw, ch);
+  }
+
+  // กลีบที่ร่วง
+  if (!still && T > END && clock > nextDrop) {
+    nextDrop = clock + 1.1 + rnd() * 1.6;
+    drop(cx + (rnd() - .5) * sc * 1.1, cy - sc * (.1 + rnd() * .5), 0, 0);
+  }
+  for (let i = bits.length; i--;) {
+    const b = bits[i];
+    b.life += dt; b.vy += sc * .22 * dt; b.vx *= Math.exp(-1.4 * dt); b.vy *= Math.exp(-1.1 * dt);
+    b.x += (b.vx + Math.sin(b.life * 2.4 + b.a) * sc * .09) * dt; b.y += b.vy * dt;
+    if (b.y > H || b.life > 9) { bits.splice(i, 1); continue; }
+    const flip = Math.sin(b.life * 2.6 + b.a), C = b.x / cw | 0, R = b.y / ch | 0;
+    g.globalAlpha = clamp((9 - b.life) / 2, 0, 1);
+    for (const [q, v] of SHAPE)
+      g.drawImage(atlas, clamp(20 + flip * 6 - v * 4 | 0, 0, LV - 1) * cw, b.m * ch, cw, ch,
+        (C + Math.round((q - 1.5) * flip)) * cw, (R + v) * ch, cw, ch);
+  }
+  // แสงเรือง: ย่อภาพแล้ววางทับแบบบวกแสง
+  g1.getContext('2d').drawImage(cv, 0, 0, g1.width, g1.height);
+  g2.getContext('2d').drawImage(g1, 0, 0, g2.width, g2.height);
+  g.globalCompositeOperation = 'lighter';
+  g.globalAlpha = .2; g.drawImage(g1, 0, 0, W, H);
+  g.globalAlpha = .3; g.drawImage(g2, 0, 0, W, H);
+  g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+}
+
+// ---------- สัมผัส ----------
+let lx, ly, lt, moved;
+cv.addEventListener('pointerdown', e => { held = true; moved = 0; spin = 0; lx = e.clientX; ly = e.clientY; lt = e.timeStamp; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => {
+  if (!held) return;
+  const dx = e.clientX - lx, dy = e.clientY - ly, d = Math.max(.008, (e.timeStamp - lt) / 1000);
+  moved += Math.abs(dx) + Math.abs(dy);
+  yaw += dx * .009; pitch = clamp(pitch + dy * .006, -.5, 1.1); spin = clamp(dx * .009 / d, -6, 6) * .6;
+  lx = e.clientX; ly = e.clientY; lt = e.timeStamp;
+});
+const release = e => {
+  if (!held) return;
+  held = false;
+  if (e.timeStamp - lt > 90) spin = 0;
+  if (e.type === 'pointerup' && moved < 8) {
+    const k = W / innerWidth;
+    for (let i = 0; i < 22; i++) { const h = rnd() * 2 * PI, v = sc * (.6 + rnd() * 1.7); drop(e.clientX * k, e.clientY * k, Math.cos(h) * v, Math.sin(h) * v - sc * .5); }
+  }
+};
+cv.addEventListener('pointerup', release);
+cv.addEventListener('pointercancel', release);
+document.getElementById('again').addEventListener('click', () => { T = 0; bits.length = 0; });
+addEventListener('resize', resize);
+
+resize();
+let last = 0, slow = 25;
+requestAnimationFrame(function loop(t) {
+  const dt = Math.min(.05, (t - last) / 1000 || 0);
+  // จำกัดราว 40 เฟรมต่อวินาที เพื่อไม่ให้มือถือร้อน
+  if (t - last > 22) {
+    slow = mix(slow, Math.min(120, t - last), .05); last = t;
+    if (slow > 48 && quality > 1.5 && (devicePixelRatio || 1) > 1.5) { quality = Math.min(quality, devicePixelRatio) - .5; slow = 25; bits.length = 0; resize(); }
+    if (W) draw(dt); else resize();
+  }
+  requestAnimationFrame(loop);
+});
+}
+</script>
+</body>
+</html>
